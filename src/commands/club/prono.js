@@ -92,6 +92,7 @@ export async function execute(interaction) {
       update: { predictedRennes: scoreRennes, predictedOpponent: scoreOpponent },
     });
 
+    const displayName = interaction.member?.displayName || user.displayName || user.username;
     const cardBuffer = await generatePredictionCard({
       opponent: match.opponent,
       opponentLogoUrl: match.opponentLogoUrl,
@@ -100,6 +101,9 @@ export async function execute(interaction) {
       scoreRennes,
       scoreOpponent,
       isHome: match.isHome,
+      competition: match.competition,
+      username: displayName,
+      avatarUrl: user.displayAvatarURL({ extension: 'png', size: 128 }),
     });
 
     const attachment = new AttachmentBuilder(cardBuffer, { name: 'prediction.png' });
@@ -107,7 +111,6 @@ export async function execute(interaction) {
 
     // Option B : synchronisation best-effort vers Roazhon Tribune si configuré
     if (isRoazhonTribuneConfigured() && match.roazhonMatchId) {
-      const displayName = interaction.member?.displayName || user.displayName || user.username;
       const syncResult = await submitRoazhonPrediction({
         matchId: match.roazhonMatchId,
         discordUserId: user.id,

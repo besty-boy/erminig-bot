@@ -1,14 +1,48 @@
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import fs from 'fs';
+import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { BRAND } from './brand.js';
+import { registerCardFonts } from './cardFonts.js';
 import { logger } from './logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+registerCardFonts();
 
 // Path to assets
-const TEMPLATE_PATH = path.join(__dirname, '..', 'assets', 'prediction_template.jpg');
 const RENNES_LOGO_PATH = path.join(__dirname, '..', 'assets', 'rennes_logo.png');
+
+const CLUB_LOGOS = JSON.parse(
+  readFileSync(new URL('../data/clubLogos.json', import.meta.url), 'utf8')
+);
+
+function normalizeClubKey(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+const CLUB_LOGO_BY_NAME = new Map(
+  Object.entries(CLUB_LOGOS).map(([name, espnId]) => [normalizeClubKey(name), espnId])
+);
+const CLUB_LOGO_KEYS = [...CLUB_LOGO_BY_NAME.keys()].sort((a, b) => b.length - a.length);
+
+function resolveFallbackLogoUrl(teamName) {
+  const key = normalizeClubKey(teamName);
+  if (!key) return null;
+  let id = CLUB_LOGO_BY_NAME.get(key) ?? null;
+  if (!id && key.length >= 4) {
+    for (const candidate of CLUB_LOGO_KEYS) {
+      if (candidate.length >= 4 && key.includes(candidate)) {
+        id = CLUB_LOGO_BY_NAME.get(candidate);
+        break;
+      }
+    }
+  }
+  return id ? `https://a.espncdn.com/i/teamlogos/soccer/500/${id}.png` : null;
+}
 
 /**
  * Converts Wikimedia SVG URLs to high-res PNG thumbnails for reliable canvas rendering.
@@ -126,16 +160,66 @@ function formatDateFr(date) {
 }
 
 /**
- * Generates the prediction confirmation card.
- * @param {Object} options
- * @param {string} options.opponent Name of the opponent
- * @param {string} options.opponentLogoUrl Logo of the opponent
- * @param {string} options.stadium Stadium name
- * @param {Date} options.date Match date
- * @param {number} options.scoreRennes Predicted score for Rennes
- * @param {number} options.scoreOpponent Predicted score for opponent
- * @param {boolean} options.isHome Whether Stade Rennais is playing at home
- * @returns {Promise<Buffer>} The generated PNG buffer
+ * Draws a crisp vector calendar icon centered at (cx, cy).
+ */
+function drawCalendarIcon(ctx, cx, cy, size = 18, color = '#E30613') {
+  const half = size / 2;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  roundRect(ctx, cx - half, cy - half + 2, size, size - 2, 3);
+  ctx.stroke();
+
+  // Header line
+  ctx.beginPath();
+  ctx.moveTo(cx - half, cy - half + 7);
+  ctx.lineTo(cx + half, cy - half + 7);
+  ctx.stroke();
+
+  // Top rings
+  ctx.beginPath();
+  ctx.moveTo(cx - half + 4.5, cy - half - 1);
+  ctx.lineTo(cx - half + 4.5, cy - half + 3);
+  ctx.moveTo(cx + half - 4.5, cy - half - 1);
+  ctx.lineTo(cx + half - 4.5, cy - half + 3);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Draws a crisp vector map-pin icon centered at (cx, cy).
+ */
+function drawPinIcon(ctx, cx, cy, size = 18, color = '#E30613') {
+  const r = size * 0.34;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.9;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  ctx.beginPath();
+  ctx.arc(cx, cy - size * 0.14, r, Math.PI, 0, false);
+  ctx.quadraticCurveTo(cx + r, cy + size * 0.22, cx, cy + size * 0.5);
+  ctx.quadraticCurveTo(cx - r, cy + size * 0.22, cx - r, cy - size * 0.14);
+  ctx.closePath();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy - size * 0.14, r * 0.38, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Generates a sharp 1200×630 editorial prediction card modeled after Roazhon Tribune's
+ * `/prono` card (`lib/prono-image.tsx`), with club crests (including ESPN fallback lookup)
+ * and the predictor's Discord avatar/name.
  */
 export async function generatePredictionCard({
   opponent,
@@ -145,99 +229,203 @@ export async function generatePredictionCard({
   scoreRennes,
   scoreOpponent,
   isHome,
+  competition,
+  username,
+  avatarUrl,
 }) {
-  // Load background and Rennes logo
-  const templateImg = await loadImage(TEMPLATE_PATH);
-  const rennesLogo = await loadImage(RENNES_LOGO_PATH);
-  
-  // Load opponent logo
-  const opponentLogo = await loadLogo(opponentLogoUrl, opponent);
+  const WIDTH = 1200;
+  const HEIGHT = 630;
+  const BG = '#0e0e10';
+  const PANEL = '#17171a';
+  const BORDER = '#2d2b2e';
+  const RED = BRAND.redHex || '#e30613';
+  const RED_SOFT = '#ff5962';
+  const MUTED = '#a1a1aa';
+  const LIGHT = '#fffdf9';
+  const META = '#d0cbc5';
 
-  // Create canvas (731x1024)
-  const canvas = createCanvas(731, 1024);
+  const resolvedOpponentUrl = opponentLogoUrl || resolveFallbackLogoUrl(opponent);
+  const [rennesLogo, opponentLogo, predictorAvatar] = await Promise.all([
+    loadImage(RENNES_LOGO_PATH),
+    loadLogo(resolvedOpponentUrl, opponent),
+    avatarUrl ? loadAvatar(avatarUrl) : Promise.resolve(null),
+  ]);
+
+  const canvas = createCanvas(WIDTH, HEIGHT);
   const ctx = canvas.getContext('2d');
 
-  // 1. Draw template background
-  ctx.drawImage(templateImg, 0, 0, 731, 1024);
+  // 1. Background + signature 12px top red bar
+  ctx.fillStyle = BG;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.fillStyle = RED;
+  ctx.fillRect(0, 0, WIDTH, 12);
 
-  // 2. Draw logos to the left and right of the central "VS"
-  // Left logo: centered around X = 211.5, Y = 463.5
-  // Right logo: centered around X = 530.5, Y = 463.5
-  const leftLogo = isHome ? rennesLogo : opponentLogo;
-  const rightLogo = isHome ? opponentLogo : rennesLogo;
+  const padX = 56;
 
-  function drawFittedLogo(logo, centerX, centerY, maxSize = 125) {
-    if (!logo) return;
-    const width = logo.width || maxSize;
-    const height = logo.height || maxSize;
-    const scale = Math.min(maxSize / width, maxSize / height);
-    const drawW = width * scale;
-    const drawH = height * scale;
-    ctx.drawImage(logo, centerX - drawW / 2, centerY - drawH / 2, drawW, drawH);
+  // 2. Top Header (Brand mark left, sharp red badge right)
+  const headerY = 66;
+  ctx.drawImage(rennesLogo, padX, headerY - 25, 50, 50);
+
+  const brandWords = String(BRAND.name || 'STADE RENNAIS').toUpperCase().split(/\s+/);
+  const firstWord = brandWords[0] || 'STADE';
+  const restWords = brandWords.slice(1).join(' ');
+  ctx.font = '700 28px "Oswald", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = RED_SOFT;
+  ctx.fillText(firstWord, padX + 68, headerY);
+  if (restWords) {
+    const fw = ctx.measureText(`${firstWord} `).width;
+    ctx.fillStyle = LIGHT;
+    ctx.fillText(restWords, padX + 68 + fw, headerY);
   }
 
-  drawFittedLogo(leftLogo, 211.5, 463.5, 125);
-  drawFittedLogo(rightLogo, 530.5, 463.5, 125);
-
-  // 3. Draw team names above the red guide lines on the white brush
-  const leftName = (isHome ? 'Stade Rennais' : opponent).toUpperCase();
-  const rightName = (isHome ? opponent : 'Stade Rennais').toUpperCase();
-
-  ctx.fillStyle = '#0a0a0a';
+  // Right sharp red tag
+  const tagText = 'MON PRONO RENNAIS';
+  ctx.font = '700 16px "Oswald", sans-serif';
+  const tagW = ctx.measureText(tagText).width + 36;
+  const tagH = 34;
+  ctx.fillStyle = RED;
+  ctx.fillRect(WIDTH - padX - tagW, headerY - tagH / 2, tagW, tagH);
+  ctx.fillStyle = LIGHT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.fillText(tagText, WIDTH - padX - tagW / 2, headerY + 1);
 
-  function drawTeamName(text, cx, cy, maxW = 145) {
-    let size = 15;
-    ctx.font = `bold ${size}px "Arial", "Helvetica Neue", sans-serif`;
-    while (ctx.measureText(text).width > maxW && size > 9) {
-      size--;
-      ctx.font = `bold ${size}px "Arial", "Helvetica Neue", sans-serif`;
-    }
-    ctx.fillText(text, cx, cy);
-  }
+  // 3. Eyebrow: LE PRONO DE <PSEUDO>
+  const eyebrow = username
+    ? `LE PRONO DE ${String(username).toUpperCase().slice(0, 26)}`
+    : 'PRONOSTIC ENREGISTRÉ';
+  ctx.font = '600 22px "Oswald", sans-serif';
+  ctx.fillStyle = RED_SOFT;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(eyebrow, padX, 178);
 
-  drawTeamName(leftName, 211.5, 570);
-  drawTeamName(rightName, 530.5, 570);
+  // 4. Sharp editorial matchup box (#17171a + 2px #2d2b2e border)
+  const boxX = padX;
+  const boxY = 208;
+  const boxW = WIDTH - padX * 2;
+  const boxH = 258;
 
-  // 4. Draw scores on the white brush background below red guide lines
+  ctx.fillStyle = PANEL;
+  ctx.fillRect(boxX, boxY, boxW, boxH);
+  ctx.strokeStyle = BORDER;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(boxX + 1, boxY + 1, boxW - 2, boxH - 2);
+
+  const leftLogo = isHome ? rennesLogo : opponentLogo;
+  const rightLogo = isHome ? opponentLogo : rennesLogo;
+  const leftName = (isHome ? 'Stade Rennais' : opponent).toUpperCase();
+  const rightName = (isHome ? opponent : 'Stade Rennais').toUpperCase();
   const homeScore = isHome ? scoreRennes : scoreOpponent;
   const awayScore = isHome ? scoreOpponent : scoreRennes;
 
-  ctx.fillStyle = '#0a0a0a';
-  ctx.font = 'bold 78px "Arial", "Helvetica Neue", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  const boxMidY = boxY + boxH / 2;
+  const leftCX = boxX + 204;
+  const rightCX = boxX + boxW - 204;
 
-  ctx.fillText(homeScore.toString(), 211.5, 642);
-  ctx.fillText(awayScore.toString(), 530.5, 642);
-
-  // Center dash between scores
-  ctx.fillStyle = '#E30613';
-  ctx.font = 'bold 48px "Arial", "Helvetica Neue", sans-serif';
-  ctx.fillText('-', 366.5, 638);
-
-  // 5. Match Info inside pre-designed bottom pill (Date on left, Stadium on right)
-  // Date: between calendar icon and central divider
-  const dateText = formatDateFr(new Date(date));
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 15px "Arial", "Helvetica Neue", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(dateText, 280, 727);
-
-  // Stadium: between central divider and pin icon / right edge
-  const stadiumText = stadium || (isHome ? 'Roazhon Park' : `Stade de ${opponent}`);
-  let stadiumSize = 15;
-  ctx.font = `bold ${stadiumSize}px "Arial", "Helvetica Neue", sans-serif`;
-  const maxStadiumWidth = 155;
-  while (ctx.measureText(stadiumText).width > maxStadiumWidth && stadiumSize > 10) {
-    stadiumSize--;
-    ctx.font = `bold ${stadiumSize}px "Arial", "Helvetica Neue", sans-serif`;
+  function drawFittedCrest(logo, cx, cy, maxSize = 112) {
+    if (!logo) return;
+    const w = logo.width || maxSize;
+    const h = logo.height || maxSize;
+    const scale = Math.min(maxSize / w, maxSize / h);
+    const drawW = w * scale;
+    const drawH = h * scale;
+    ctx.drawImage(logo, cx - drawW / 2, cy - drawH / 2, drawW, drawH);
   }
-  ctx.fillText(stadiumText, 512, 727);
 
-  // Return PNG buffer
+  function drawClubLabel(text, cx, cy, maxW = 310) {
+    let size = 34;
+    ctx.font = `700 ${size}px "Oswald", sans-serif`;
+    while (ctx.measureText(text).width > maxW && size > 18) {
+      size -= 2;
+      ctx.font = `700 ${size}px "Oswald", sans-serif`;
+    }
+    ctx.fillStyle = LIGHT;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx, cy);
+  }
+
+  // Logos above team names inside the matchup box
+  drawFittedCrest(leftLogo, leftCX, boxMidY - 26, 114);
+  drawFittedCrest(rightLogo, rightCX, boxMidY - 26, 114);
+  drawClubLabel(leftName, leftCX, boxMidY + 72);
+  drawClubLabel(rightName, rightCX, boxMidY + 72);
+
+  // Center sharp red score block
+  const scoreW = 248;
+  const scoreH = 128;
+  const scoreX = WIDTH / 2 - scoreW / 2;
+  const scoreY = boxMidY - scoreH / 2;
+  ctx.fillStyle = RED;
+  ctx.fillRect(scoreX, scoreY, scoreW, scoreH);
+
+  ctx.fillStyle = LIGHT;
+  ctx.font = '700 84px "Oswald", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(homeScore), WIDTH / 2 - 66, boxMidY + 4);
+  ctx.fillText(String(awayScore), WIDTH / 2 + 66, boxMidY + 4);
+
+  ctx.save();
+  ctx.globalAlpha = 0.75;
+  ctx.font = '700 60px "Oswald", sans-serif';
+  ctx.fillText('–', WIDTH / 2, boxMidY);
+  ctx.restore();
+
+  // 5. Footer separated by crisp 2px #3f3b3e hairline
+  const footerLineY = HEIGHT - 98;
+  ctx.fillStyle = '#3f3b3e';
+  ctx.fillRect(padX, footerLineY, WIDTH - padX * 2, 2);
+
+  const compText = String(competition || (isHome ? 'DOMICILE' : 'EXTÉRIEUR')).replace(/[•·]/g, ' · ');
+  const dateText = formatDateFr(new Date(date));
+  const stadiumText = stadium || (isHome ? 'Roazhon Park' : `Stade de ${opponent}`);
+
+  ctx.fillStyle = META;
+  ctx.font = '400 17px "Inter", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${compText} · ${dateText} · ${stadiumText}`, padX, footerLineY + 26);
+
+  // Bottom row: Predictor avatar + caption left, host/brand right
+  const bottomY = footerLineY + 60;
+  let textStartX = padX;
+  if (predictorAvatar) {
+    const avR = 16;
+    const avCX = padX + avR;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(avCX, bottomY, avR, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(predictorAvatar, avCX - avR, bottomY - avR, avR * 2, avR * 2);
+    ctx.restore();
+    ctx.strokeStyle = RED;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(avCX, bottomY, avR, 0, Math.PI * 2);
+    ctx.stroke();
+    textStartX = padX + avR * 2 + 12;
+  }
+
+  ctx.fillStyle = MUTED;
+  ctx.font = '400 16px "Inter", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    username ? `${username} · Pronostic modifiable jusqu'au coup d'envoi` : 'Pronostic modifiable jusqu\'au coup d\'envoi',
+    textStartX,
+    bottomY
+  );
+
+  ctx.fillStyle = LIGHT;
+  ctx.font = '600 16px "Inter", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(BRAND.footer || 'Stade Rennais F.C.', WIDTH - padX, bottomY);
+
   return await canvas.encode('png');
 }
 
