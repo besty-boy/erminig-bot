@@ -1,0 +1,252 @@
+// Prisma schema — Bot Club de Foot
+// Phase 1: Guild config, Users (XP/levels), Tickets
+// Provider: SQLite (swap to postgresql for production)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ──────────────────────────────────────────────
+// Guild configuration
+// ──────────────────────────────────────────────
+model Guild {
+  id               String   @id // Discord guild snowflake ID
+  welcomeChannelId String?
+  leaveChannelId   String?
+  levelUpChannelId String?
+  ticketCategoryId String?
+  staffRoleId      String?
+  logChannelId     String?
+  newsChannelId    String? // Salon actualités club & réseaux
+  compoChannelId   String? // Salon pour publier les compos
+  twitterChannelId String?
+  youtubeChannelId String?
+  tiktokChannelId  String?
+  matchDayChannelId String? // Salon dédié jour de match (MVP + résultats pronos)
+  panelTicketsTitle String?
+  panelTicketsDesc  String?
+  panelLevelsTitle  String?
+  panelLevelsDesc   String?
+  panelInfoTitle    String?
+  panelInfoDesc     String?
+  panelRulesTitle   String?
+  panelRulesDesc    String?
+  verifiedRoleId    String?
+  pronoRoleId       String? // Rôle automatique du leader des pronostics
+  watchPartyChannelId String? // Salon vocal pour les événements Watch Party
+  suggestionChannelId String? // Salon des suggestions
+  createdAt        DateTime @default(now())
+  leftAt           DateTime? // Date de retrait du bot — purge RGPD après GUILD_RETENTION_DAYS
+
+  users       User[]
+  tickets     Ticket[]
+  players     Player[]
+  matches     Match[]
+  newsPosted  ClubNewsPosted[]
+  socialFeeds SocialFeed[]
+  levelRoles  LevelRole[]
+}
+
+// ──────────────────────────────────────────────
+// User — XP & level tracking
+// ──────────────────────────────────────────────
+model User {
+  id                   String    @id @default(cuid())
+  discordId            String
+  guildId              String
+  xp                   Int       @default(0)
+  level                Int       @default(0)
+  lastMessageTimestamp DateTime?
+  totalVoiceMinutes  Int       @default(0)
+  lastReactionTimestamp DateTime?
+  hasReceivedBoostXp Boolean  @default(false)
+  messageCount       Int       @default(0)
+  reactionCount      Int       @default(0)
+
+  guild   Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  tickets Ticket[]
+  predictions Prediction[]
+
+  @@unique([discordId, guildId])
+}
+
+// ──────────────────────────────────────────────
+// LevelRole — level-to-role mapping for automatic role assignment
+// ──────────────────────────────────────────────
+model LevelRole {
+  id      String @id @default(cuid())
+  guildId String
+  level   Int
+  roleId  String // Discord role snowflake ID
+
+  guild Guild @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([guildId, level])
+}
+
+// ──────────────────────────────────────────────
+// Ticket — support ticket system
+// ──────────────────────────────────────────────
+model Ticket {
+  id        String    @id @default(cuid())
+  guildId   String
+  userId    String
+  channelId String
+  status    String    @default("open") // "open" | "closed"
+  createdAt DateTime  @default(now())
+  closedAt  DateTime?
+
+  guild Guild @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ──────────────────────────────────────────────
+// Player — player stats table
+// ──────────────────────────────────────────────
+model Player {
+  id             String  @id @default(cuid())
+  guildId        String
+  name           String
+  position       String  @default("")
+  goals          Int     @default(0)
+  assists        Int     @default(0)
+  appearances    Int     @default(0)
+  yellowCards    Int     @default(0)
+  redCards       Int     @default(0)
+  mvpCount       Int     @default(0)
+  isActive       Boolean @default(true) // false si parti en mercato — gardé pour palmarès mais exclu du vote
+  externalApiId  String? // ID football-data.org / api-football pour mapping stable
+  squadNumber    Int?
+  nationality    String?
+  dateOfBirth    DateTime?
+
+  guild Guild @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([name, guildId])
+  @@index([guildId, isActive])
+}
+
+// ──────────────────────────────────────────────
+// Match — match reports and convocations
+// ──────────────────────────────────────────────
+model Match {
+  id             String    @id @default(cuid())
+  guildId        String
+  externalId     String?   // football-data.org match ID, used to reconnect after a restart
+  opponent       String
+  opponentLogoUrl String?
+  stadium        String?
+  competition    String?
+  date           DateTime
+  dateLocked     Boolean   @default(false) // Verrouille la date contre les écrasements automatiques de l'API foot
+  score          String? // E.g., "3-1"
+  compo          String? // Convocations or composition text
+  matchReportUrl String?
+  roazhonMatchId String?   // Optionnel : UUID du match sur Roazhon Tribune (synchro /prono Option B)
+  discordEventId String?   // ID de l'événement Discord Watch Party créé pour ce match
+  isHome         Boolean   @default(true)
+  status         String    @default("scheduled") // scheduled | live | halftime | finished
+  mvpClosed      Boolean   @default(false)
+  mvpStartedAt   DateTime?
+  mvpEndsAt      DateTime?
+  mvpMessageId   String?
+  mvpChannelId   String?
+  mvpResultSent  Boolean   @default(false)
+  finishedAt     DateTime?
+  notifMorningSent Boolean @default(false)
+  notif2hSent    Boolean   @default(false)
+  notif30mSent   Boolean   @default(false)
+  notifKickoffSent Boolean @default(false)
+  halftimeSent   Boolean   @default(false)
+  fullTimeSent   Boolean   @default(false)
+  predictionResultsSent Boolean @default(false)
+  compoPosted    Boolean   @default(false)
+  lineupSnapshot String? // JSON { starters: string[], bench: string[] } — XI utilisé pour le vote MVP
+
+  guild Guild @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  predictions Prediction[]
+  incidents   MatchIncident[]
+
+  @@index([guildId, externalId])
+}
+
+// External match events already announced by the bot. This makes the live feed
+// idempotent, including after a restart or a temporary API outage.
+model MatchIncident {
+  id         String   @id @default(cuid())
+  matchId    String
+  externalId String
+  type       String
+  minute     Int?
+  playerName String?
+  isHome     Boolean?
+  createdAt  DateTime @default(now())
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, externalId])
+}
+
+// ──────────────────────────────────────────────
+// ClubNewsPosted — tracking crawled club site posts
+// ──────────────────────────────────────────────
+model ClubNewsPosted {
+  id        String   @id @default(cuid())
+  guildId   String
+  sourceUrl String   @unique
+  postedAt  DateTime @default(now())
+
+  guild Guild @relation(fields: [guildId], references: [id], onDelete: Cascade)
+}
+
+// ──────────────────────────────────────────────
+// SocialFeed — tracking RSS social feeds (YouTube, X, TikTok)
+// ──────────────────────────────────────────────
+model SocialFeed {
+  id        String  @id @default(cuid())
+  guildId   String
+  platform  String // "youtube" | "twitter" | "tiktok"
+  feedUrl   String // RSS feed link
+  lastTitle String? // Keep track of last item to avoid duplicates
+
+  guild Guild @relation(fields: [guildId], references: [id], onDelete: Cascade)
+}
+
+// ──────────────────────────────────────────────
+// Prediction — user match score prediction
+// ──────────────────────────────────────────────
+model Prediction {
+  id                 String   @id @default(cuid())
+  matchId            String
+  userId             String
+  predictedRennes    Int
+  predictedOpponent  Int
+  pointsEarned       Int?     // null if not calculated yet
+  createdAt          DateTime @default(now())
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, userId])
+}
+
+// ──────────────────────────────────────────────
+// ModerationCase — journal des sanctions (avertissement, timeout, kick, ban)
+// ──────────────────────────────────────────────
+model ModerationCase {
+  id          String   @id @default(cuid())
+  guildId     String
+  type        String   // warn | timeout | kick | ban | unban
+  targetId    String
+  moderatorId String
+  reason      String?
+  durationSec Int?
+  createdAt   DateTime @default(now())
+
+  @@index([guildId, targetId])
+}

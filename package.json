@@ -1,0 +1,33 @@
+{
+  "name": "erminig",
+  "version": "1.5.0",
+  "description": "Erminig — bot Discord open-source pour les communautés du Stade Rennais F.C.",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch --watch-path=src src/index.js",
+    "deploy-commands": "node deploy-commands.js",
+    "test": "node --test",
+    "backup": "node scripts/backup-db.js",
+    "db:migrate": "npx prisma migrate dev",
+    "db:deploy": "node scripts/db-migrate.js",
+    "db:studio": "npx prisma studio",
+    "db:doctor": "node scripts/db-doctor.js",
+    "db:push-dev": "npx prisma db push",
+    "api:check": "node scripts/api-check.js"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.1.0",
+    "@prisma/client": "^6.9.0",
+    "cheerio": "^1.2.0",
+    "discord.js": "^14.28.1",
+    "dotenv": "^16.5.0",
+    "node-cron": "^4.6.0",
+    "prisma": "^6.9.0"
+  }
+}
