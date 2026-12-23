@@ -75,7 +75,7 @@ export function syncFromExtracted(srcDir, cwd = process.cwd()) {
 
 /** Télécharge et extrait le tarball de la branche ; retourne le dossier extrait. */
 async function fetchAndExtractTarball(branch) {
-  const repo = process.env.GITHUB_REPO || 'besty-boy/Erminig';
+  const repo = process.env.GITHUB_REPO || 'besty-boy/erminig-bot';
   const url = `https://api.github.com/repos/${repo}/tarball/${branch}`;
   const headers = { 'User-Agent': 'erminig-bot' };
   if (process.env.GITHUB_TOKEN) {
